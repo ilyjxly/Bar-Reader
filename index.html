@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#121212" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Leitor" />
+  <title>Leitor de Códigos</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    html, body {
+      overscroll-behavior: none;
+      overscroll-behavior-y: contain;
+    }
+    body {
+      margin: 0;
+      padding: calc(10px + env(safe-area-inset-top, 0px)) 10px calc(52px + env(safe-area-inset-bottom, 0px)) 10px;
+      background: #121212;
+      color: #f5f5f5;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    #reader {
+      width: 100%;
+      max-height: 36vh;
+      min-height: 170px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #000;
+      position: relative;
+      flex-shrink: 0;
+    }
+    #reader video {
+      width: 100% !important;
+      height: 100% !important;
+      max-height: 36vh !important;
+      object-fit: cover !important;
+    }
+    #toast {
+      position: fixed;
+      top: calc(18px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 14px;
+      font-weight: bold;
+      display: none;
+      z-index: 999;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+      max-width: 90vw;
+      text-align: center;
+      word-break: break-all;
+    }
+    .toast-ok { background: #00c853; color: #000; }
+    .toast-dup { background: #ff9100; color: #000; }
+    .controls-cam { display: flex; gap: 8px; margin-top: 8px; flex-shrink: 0; }
+    select.cam-select {
+      width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid #333;
+      background: #1e1e1e; color: #f5f5f5; font-size: 14px; margin-top: 8px;
+      flex-shrink: 0;
+    }
+    .header-lista {
+      display: flex; justify-content: space-between; align-items: center;
+      margin: 10px 0 6px; font-weight: bold; font-size: 15px; flex-shrink: 0;
+    }
+    ul {
+      list-style: none; padding: 0; margin: 0;
+      flex: 1; min-height: 130px; overflow-y: auto;
+      background: #1e1e1e; border-radius: 8px; border: 1px solid #333;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior-y: contain;
+    }
+    li {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px 12px; border-bottom: 1px solid #2c2c2c; font-size: 15px;
+      word-break: break-all;
+    }
+    li button {
+      background: #ff4d4d; color: #fff; border: none; border-radius: 6px;
+      padding: 4px 10px; font-weight: bold; cursor: pointer; margin-left: 8px;
+      flex-shrink: 0;
+    }
+    .lista-vazia {
+      color: #888; text-align: center; justify-content: center;
+      font-size: 14px; padding: 20px 12px; border-bottom: none;
+    }
+    .footer {
+      display: flex;
+      gap: 8px;
+      padding-top: 10px;
+      flex-shrink: 0;
+    }
+    button.acao { flex: 1; padding: 11px; border: none; border-radius: 8px; font-size: 15px; font-weight: bold; cursor: pointer; }
+    .btn-cam { background: #2979ff; color: #fff; }
+    .btn-foco { background: #424242; color: #fff; flex: 0.45; }
+    .btn-limpar { background: #333; color: #fff; }
+    .btn-copiar { background: #00c853; color: #000; }
+  </style>
+</head>
+<body>
+
+  <div id="toast"></div>
+
+  <div id="reader"></div>
+
+  <select id="selectCamera" class="cam-select" onchange="trocarCamera()">
+    <option value="">Carregando câmeras...</option>
+  </select>
+
+  <div class="controls-cam">
+    <button class="acao btn-cam" id="btnToggleCam" onclick="alternarCamera()">Iniciar Câmera</button>
+    <button class="acao btn-foco" id="btnFoco" onclick="forcarFoco()" disabled>Refocar</button>
+  </div>
+
+  <div class="header-lista">
+    <span id="contador">Códigos lidos: 0</span>
+  </div>
+
+  <ul id="lista">
+    <li class="lista-vazia">Nenhum código lido ainda.</li>
+  </ul>
+
+  <div class="footer">
+    <button class="acao btn-limpar" onclick="limparLista()">Limpar</button>
+    <button class="acao btn-copiar" onclick="copiarLista()">Copiar Lista</button>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "leitor_codigos_lista_v1";
+    let codigos = [];
+    let html5QrCode = null;
+    let cameraAtiva = false;
+    let cameraSelecionadaId = null;
+    let ultimoCodigo = "";
+    let tempoUltimaLeitura = 0;
+    let audioCtx = null;
+    let toastTimer = null;
+
+    // Registra o Service Worker para funcionar como app instalável (PWA)
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+
+    // Salva a lista automaticamente no armazenamento local do celular
+    function salvarLista() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(codigos));
+      } catch (e) {}
+    }
+
+    // Restaura a lista caso o app feche ou recarregue
+    function carregarListaSalva() {
+      try {
+        const salvo = localStorage.getItem(STORAGE_KEY);
+        if (salvo) {
+          const parsed = JSON.parse(salvo);
+          if (Array.isArray(parsed)) {
+            codigos = parsed;
+          }
+        }
+      } catch (e) {
+        codigos = [];
+      }
+      atualizarTela();
+    }
+
+    // Bloqueia o gesto de puxar para baixo (pull-to-refresh)
+    let touchStartY = 0;
+    document.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 1) {
+        touchStartY = e.touches[0].clientY;
+      }
+    }, { passive: true });
+
+    document.addEventListener("touchmove", (e) => {
+      if (e.touches.length !== 1) return;
+      const touchY = e.touches[0].clientY;
+      const puxandoParaBaixo = touchY > touchStartY;
+      const ul = document.getElementById("lista");
+      const dentroDaLista = ul && ul.contains(e.target);
+
+      if (puxandoParaBaixo && (!dentroDaLista || ul.scrollTop <= 0)) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    // Caixa de leitura mais fina e larga para facilitar leitura de códigos de barras
+    function calcularQrBox(viewfinderWidth, viewfinderHeight) {
+      const largura = Math.min(300, Math.floor(viewfinderWidth * 0.88));
+      const altura = Math.max(55, Math.min(75, Math.floor(viewfinderHeight * 0.35)));
+      return { width: largura, height: altura };
+    }
+
+    // Destrava o áudio dentro do clique do usuário (obrigatório no Android/iOS)
+    function destravarAudio() {
+      try {
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume();
+        }
+        const buffer = audioCtx.createBuffer(1, 1, 22050);
+        const source = audioCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioCtx.destination);
+        source.start(0);
+      } catch (e) {}
+    }
+
+    // Bipe alto e nítido (onda square + ganho máximo)
+    function tocarBipe(frequencia = 1800, duracao = 150) {
+      try {
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+
+        const disparar = () => {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "square";
+          osc.frequency.setValueAtTime(frequencia, audioCtx.currentTime);
+          gain.gain.setValueAtTime(1.0, audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duracao / 1000);
+
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start();
+          osc.stop(audioCtx.currentTime + duracao / 1000);
+        };
+
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().then(disparar).catch(() => {});
+        } else {
+          disparar();
+        }
+      } catch (e) {}
+    }
+
+    function vibrar(padrao) {
+      try {
+        if (navigator.vibrate) navigator.vibrate(padrao);
+      } catch (e) {}
+    }
+
+    function mostrarAviso(texto, tipo = "ok") {
+      const toast = document.getElementById("toast");
+      toast.textContent = texto;
+      toast.className = tipo === "dup" ? "toast-dup" : "toast-ok";
+      toast.style.display = "block";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toast.style.display = "none"; }, 1800);
+    }
+
+    // Remove prefixos AIM como ]C1, ]d2, ]Q1, caracteres de controle e espaços
+    function limparCodigo(textoBruto) {
+      if (!textoBruto) return "";
+      let limpo = String(textoBruto)
+        .replace(/[\x00-\x1F\x7F]/g, "")
+        .trim();
+
+      if (/^\][A-Za-z][0-9A-Za-z]/.test(limpo)) {
+        limpo = limpo.slice(3);
+      }
+
+      return limpo.trim();
+    }
+
+    // Função única para processar toda leitura (garante bipe e aviso sempre)
+    function processarLeitura(codigoBruto) {
+      const agora = Date.now();
+      const codigoLimpo = limparCodigo(codigoBruto);
+      if (!codigoLimpo) return;
+
+      if (codigoLimpo === ultimoCodigo && (agora - tempoUltimaLeitura) < 1500) {
+        return;
+      }
+
+      ultimoCodigo = codigoLimpo;
+      tempoUltimaLeitura = agora;
+
+      if (codigos.includes(codigoLimpo)) {
+        tocarBipe(380, 220);
+        vibrar([100, 60, 100]);
+        mostrarAviso(`Duplicado: ${codigoLimpo}`, "dup");
+        return;
+      }
+
+      codigos.unshift(codigoLimpo);
+      salvarLista();
+      tocarBipe(1800, 150);
+      vibrar(90);
+      mostrarAviso(`Lido: ${codigoLimpo}`, "ok");
+      atualizarTela();
+    }
+
+    async function carregarCameras(preservarSelecao = false) {
+      const select = document.getElementById("selectCamera");
+      try {
+        const cameras = await Html5Qrcode.getCameras();
+        if (!cameras || cameras.length === 0) {
+          select.innerHTML = `<option value="">Nenhuma câmera encontrada</option>`;
+          return;
+        }
+
+        select.innerHTML = "";
+        cameras.forEach((cam, i) => {
+          const opt = document.createElement("option");
+          opt.value = cam.id;
+          opt.textContent = cam.label || `Câmera ${i + 1}`;
+          select.appendChild(opt);
+        });
+
+        if (preservarSelecao && cameraSelecionadaId && cameras.some(c => c.id === cameraSelecionadaId)) {
+          select.value = cameraSelecionadaId;
+          return;
+        }
+
+        const traseiras = cameras.filter(c => /back|rear|traseira|environment/i.test(c.label));
+        const principal = traseiras.find(c =>
+          !/ultra|wide|0\.5|0\.6|macro|depth|tele/i.test(c.label)
+        ) || traseiras[0] || cameras[cameras.length - 1];
+
+        cameraSelecionadaId = principal.id;
+        select.value = cameraSelecionadaId;
+      } catch (err) {
+        select.innerHTML = `<option value="">Inicie a câmera para listar lentes</option>`;
+      }
+    }
+
+    async function aplicarFocoContinuo() {
+      if (!html5QrCode || !cameraAtiva) return;
+      try {
+        const caps = html5QrCode.getRunningTrackCapabilities();
+        if (caps && caps.focusMode && caps.focusMode.includes("continuous")) {
+          await html5QrCode.applyVideoConstraints({
+            advanced: [{ focusMode: "continuous" }]
+          });
+        }
+      } catch (e) {}
+    }
+
+    async function forcarFoco() {
+      if (!html5QrCode || !cameraAtiva) return;
+      try {
+        const caps = html5QrCode.getRunningTrackCapabilities();
+        if (caps && caps.focusMode) {
+          if (caps.focusMode.includes("single-shot")) {
+            await html5QrCode.applyVideoConstraints({ advanced: [{ focusMode: "single-shot" }] });
+          }
+          setTimeout(async () => {
+            if (caps.focusMode.includes("continuous")) {
+              await html5QrCode.applyVideoConstraints({ advanced: [{ focusMode: "continuous" }] });
+            }
+          }, 350);
+          mostrarAviso("Foco ajustado", "ok");
+        } else {
+          mostrarAviso("Foco manual não suportado neste navegador", "dup");
+        }
+      } catch (e) {
+        mostrarAviso("Não foi possível ajustar o foco", "dup");
+      }
+    }
+
+    async function trocarCamera() {
+      const select = document.getElementById("selectCamera");
+      cameraSelecionadaId = select.value || null;
+      if (cameraAtiva) {
+        await pararCamera();
+        await iniciarCamera();
+      }
+    }
+
+    async function iniciarCamera() {
+      destravarAudio();
+
+      const btn = document.getElementById("btnToggleCam");
+      const btnFoco = document.getElementById("btnFoco");
+      if (!html5QrCode) {
+        html5QrCode = new Html5Qrcode("reader");
+      }
+
+      const cameraConfig = cameraSelecionadaId
+        ? { deviceId: { exact: cameraSelecionadaId } }
+        : { facingMode: { exact: "environment" } };
+
+      const scanConfig = {
+        fps: 12,
+        qrbox: calcularQrBox,
+        videoConstraints: {
+          ...cameraConfig,
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          focusMode: { ideal: "continuous" }
+        }
+      };
+
+      const concluirInicio = async () => {
+        cameraAtiva = true;
+        btn.textContent = "Pausar Câmera";
+        btn.style.background = "#ff9100";
+        btnFoco.disabled = false;
+
+        const select = document.getElementById("selectCamera");
+        const semNomes = !select.options.length || Array.from(select.options).every(
+          (o) => !o.value || /^Câmera \d+$/.test(o.textContent)
+        );
+        if (semNomes) {
+          await carregarCameras(true);
+        }
+
+        await aplicarFocoContinuo();
+      };
+
+      try {
+        await html5QrCode.start(cameraConfig, scanConfig, processarLeitura);
+        await concluirInicio();
+      } catch (err) {
+        try {
+          await html5QrCode.start(
+            { facingMode: "environment" },
+            { fps: 12, qrbox: calcularQrBox },
+            processarLeitura
+          );
+          await concluirInicio();
+        } catch (e) {
+          alert("Erro ao abrir câmera. Verifique a permissão ou abra o link no Chrome/Safari.");
+        }
+      }
+    }
+
+    async function pararCamera() {
+      const btn = document.getElementById("btnToggleCam");
+      const btnFoco = document.getElementById("btnFoco");
+      if (html5QrCode && cameraAtiva) {
+        await html5QrCode.stop();
+      }
+      cameraAtiva = false;
+      btn.textContent = "Iniciar Câmera";
+      btn.style.background = "#2979ff";
+      btnFoco.disabled = true;
+    }
+
+    async function alternarCamera() {
+      destravarAudio();
+      if (!cameraAtiva) {
+        await iniciarCamera();
+      } else {
+        await pararCamera();
+      }
+    }
+
+    function atualizarTela() {
+      const ul = document.getElementById("lista");
+      const contador = document.getElementById("contador");
+      ul.innerHTML = "";
+      contador.textContent = `Códigos lidos: ${codigos.length}`;
+
+      if (codigos.length === 0) {
+        const li = document.createElement("li");
+        li.className = "lista-vazia";
+        li.textContent = "Nenhum código lido ainda.";
+        ul.appendChild(li);
+        return;
+      }
+
+      codigos.forEach((codigo, index) => {
+        const li = document.createElement("li");
+        const span = document.createElement("span");
+        span.textContent = codigo;
+        const btn = document.createElement("button");
+        btn.textContent = "✕";
+        btn.onclick = () => removerItem(index);
+        li.appendChild(span);
+        li.appendChild(btn);
+        ul.appendChild(li);
+      });
+    }
+
+    function removerItem(index) {
+      codigos.splice(index, 1);
+      salvarLista();
+      atualizarTela();
+    }
+
+    function limparLista() {
+      if (codigos.length === 0) return;
+      if (!confirm(`Limpar todos os ${codigos.length} código(s)?`)) return;
+      codigos = [];
+      ultimoCodigo = "";
+      salvarLista();
+      atualizarTela();
+    }
+
+    async function copiarLista() {
+      if (codigos.length === 0) {
+        mostrarAviso("A lista está vazia.", "dup");
+        return;
+      }
+
+      const conteudo = codigos.join("\n");
+
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(conteudo);
+          mostrarAviso(`${codigos.length} código(s) copiado(s)!`, "ok");
+          return;
+        }
+      } catch (e) {}
+
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = conteudo;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        const copiado = document.execCommand("copy");
+        document.body.removeChild(textarea);
+
+        if (copiado) {
+          mostrarAviso(`${codigos.length} código(s) copiado(s)!`, "ok");
+        } else {
+          alert("Não foi possível copiar automaticamente.");
+        }
+      } catch (err) {
+        alert("Erro ao copiar a lista.");
+      }
+    }
+
+    carregarListaSalva();
+    carregarCameras();
+  </script>
+</body>
+</html>
